@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brick Spotter</title>
+<meta name="claude:search" content="Brick Spotter is a camera tool for finding one building-brick piece in a mixed pile. Photograph the piece or its picture in an instruction booklet, tap it, choose the colour, then point the camera at the pile or pour pieces past it. Likely matches get a box and a beep, and everything seen is kept on a map of the pile. Dark single-screen app, also known as a brick finder or parts spotter.">
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>Brick Spotter</h1>
+  <div class="seg" role="group" aria-label="How you are searching">
+    <button type="button" id="mode-pile" class="on" aria-pressed="true">Pile</button>
+    <button type="button" id="mode-pour" aria-pressed="false">Pour</button>
+  </div>
+  <button type="button" id="btn-sound" class="icon" aria-pressed="true" title="Sounds on or off">Sound</button>
+  <button type="button" id="btn-settings" class="icon">Settings</button>
+</header>
+
+<main>
+  <section class="stagewrap">
+    <div id="stage" class="stage">
+      <canvas id="view" hidden></canvas>
+      <div id="intro" class="intro">
+        <ol>
+          <li><b>Choose the piece.</b> Photograph it, or its picture in the instructions, and tap it.</li>
+          <li><b>Start the camera</b> and point it at the pile. Likely matches get a box and a beep.</li>
+          <li><b>Rummage or pour.</b> Everything seen is remembered, so the next piece is quicker.</li>
+        </ol>
+        <div class="row">
+          <button type="button" class="primary" id="btn-start">Start camera</button>
+          <button type="button" id="btn-file">Use a photo or video instead</button>
+        </div>
+        <p id="cam-msg" class="msg" hidden></p>
+      </div>
+      <div id="banner" class="banner" hidden><span id="banner-text"></span><button type="button" id="banner-cancel">Cancel</button></div>
+      <div id="ask" class="ask" hidden>
+        <span>Is this the piece?</span>
+        <button type="button" class="primary" id="ask-yes">Yes, found it</button>
+        <button type="button" id="ask-no">No, ignore it</button>
+        <button type="button" id="ask-close" aria-label="Close">Close</button>
+      </div>
+      <div id="hud" class="hud" hidden></div>
+    </div>
+
+    <div class="target" id="targetbar">
+      <canvas id="thumb" width="112" height="112" aria-hidden="true"></canvas>
+      <div class="tinfo">
+        <div id="t-name" class="tname">No piece chosen yet</div>
+        <div id="t-status" class="tstatus">Choose a piece to start looking.</div>
+      </div>
+      <div class="tbtns">
+        <button type="button" class="primary" id="btn-piece">Choose piece</button>
+        <button type="button" id="btn-colour" disabled>Colour</button>
+        <button type="button" id="btn-size" disabled>Size: any</button>
+      </div>
+    </div>
+    <div id="sizebar" class="sizebar" hidden>
+      <label for="size-range">How big the piece looks in the video</label>
+      <input type="range" id="size-range" min="0" max="100" value="35">
+      <div class="row">
+        <button type="button" id="size-any">Any size</button>
+        <button type="button" class="primary" id="size-done">Done</button>
+      </div>
+    </div>
+    <div class="runrow" id="runrow" hidden>
+      <button type="button" id="btn-pause">Pause</button>
+      <button type="button" id="btn-flip">Switch camera</button>
+      <button type="button" id="btn-stop">Stop</button>
+    </div>
+  </section>
+
+  <section class="side">
+    <div class="panel">
+      <h2>Recent beeps</h2>
+      <p class="hint" id="hits-empty">A still is kept each time it beeps, so you can see where the piece was a moment ago.</p>
+      <div id="hits" class="hits"></div>
+    </div>
+    <div class="panel">
+      <div class="phead">
+        <h2>Seen so far <span id="cat-count" class="count">0</span></h2>
+        <button type="button" id="btn-clear">Forget all</button>
+      </div>
+      <p class="hint" id="cat-hint">Nothing yet. Pieces are added as the camera sees them, with where they were in the pile.</p>
+      <canvas id="map" class="map" width="640" height="360" hidden></canvas>
+      <p class="hint" id="map-legend" hidden>Map of the pile as the camera has seen it. The frame is the current view. Ringed dots look like your piece.</p>
+      <div id="chips" class="chips"></div>
+    </div>
+  </section>
+</main>
+
+<video id="video" playsinline muted autoplay></video>
+<input type="file" id="file-src" accept="image/*,video/*" hidden>
+<input type="file" id="file-ref" accept="image/*" hidden>
+<input type="file" id="file-ref-cam" accept="image/*" capture="environment" hidden>
+
+<div id="sheet-piece" class="sheet" hidden>
+  <div class="sheetbody">
+    <div class="phead"><h2>Choose the piece</h2><button type="button" data-close>Close</button></div>
+    <div class="row">
+      <button type="button" class="primary" id="ref-take">Take a photo</button>
+      <button type="button" id="ref-choose">Choose a photo</button>
+      <button type="button" id="ref-live" disabled>Use the live view</button>
+    </div>
+    <p class="hint" id="ref-hint">Photograph the loose piece on a plain surface, or its picture in the instruction booklet. Then tap it.</p>
+    <div class="refwrap"><canvas id="ref" hidden></canvas></div>
+    <div id="ref-tools" hidden>
+      <label for="ref-sens">Outline: tighter or looser</label>
+      <input type="range" id="ref-sens" min="3" max="24" value="8" step="1">
+      <p id="ref-result" class="msg"></p>
+      <button type="button" id="ref-other">Wrong outline? Try the other method</button>
+    </div>
+    <div class="row end">
+      <button type="button" id="ref-go-colour" disabled>Find it in another colour</button>
+      <button type="button" class="primary" id="ref-go" disabled>Find this piece</button>
+    </div>
+  </div>
+</div>
+
+<div id="sheet-colour" class="sheet" hidden>
+  <div class="sheetbody">
+    <div class="phead"><h2>Colour to look for</h2><button type="button" data-close>Close</button></div>
+    <p class="hint">The scan only suggests a colour. Pick the colour of the piece you need, or take the colour straight from the video, which copes best with your lighting.</p>
+    <div class="row">
+      <button type="button" id="col-pick">Tap a colour in the video</button>
+      <button type="button" id="col-scan">As scanned</button>
+    </div>
+    <div id="palette" class="palette"></div>
+  </div>
+</div>
+
+<div id="sheet-settings" class="sheet" hidden>
+  <div class="sheetbody">
+    <div class="phead"><h2>Settings</h2><button type="button" data-close>Close</button></div>
+    <label for="set-strict">How sure before it boxes and beeps <output id="out-strict"></output></label>
+    <input type="range" id="set-strict" min="30" max="85" step="1">
+    <label for="set-tol">Colour tolerance <output id="out-tol"></output></label>
+    <input type="range" id="set-tol" min="5" max="22" step="1">
+    <label for="set-detail">Detail (higher finds smaller pieces, runs slower)</label>
+    <select id="set-detail"><option value="480">Low</option><option value="640">Medium</option><option value="800">High</option><option value="1024">Very high</option></select>
+    <label class="check"><input type="checkbox" id="set-beep"> Beep when a likely match appears</label>
+    <label class="check"><input type="checkbox" id="set-ticks"> Soft ticks as pieces are indexed</label>
+    <label class="check"><input type="checkbox" id="set-haptic"> Vibrate too, where the phone allows it</label>
+    <h3>Getting the most from it</h3>
+    <ul class="tips">
+      <li>Colour, size and outline are what it matches. It narrows the pile to candidates; it cannot tell two similar parts apart, and it only sees what is on top.</li>
+      <li>It works best close up, following your hand as you rummage: a piece should be at least a fingertip wide on screen. A view of the whole pile only catches the big, obvious pieces.</li>
+      <li>Good, even light matters more than anything else.</li>
+      <li>Pile mode keeps a map, so hold the phone fairly steady or prop it up. Sliding it slowly across the pile is fine.</li>
+      <li>Pour mode is for scooping and letting pieces slide past a propped phone. It beeps and keeps a still of each match.</li>
+      <li>Set the size once a piece is chosen. It cuts false alarms more than any other setting.</li>
+      <li>Tap a boxed piece to say yes or no. Yes teaches it the real colour and size.</li>
+      <li>On an iPhone the ring/silent switch also mutes these sounds.</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+/*CORE*/
+</script>
+<script>
+/*APP*/
+</script>
+</body>
+</html>
