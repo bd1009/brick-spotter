@@ -27,7 +27,7 @@
       <div id="intro" class="intro">
         <ol>
           <li><b>Choose the piece.</b> Photograph it, or its picture in the instructions, and tap it.</li>
-          <li><b>Start the camera</b> and point it at the pile. Likely matches get a box and a beep.</li>
+          <li><b>Start the camera</b> and point it at the pile. Likely matches get a yellow box and a blip, possible ones a white box and a buzz.</li>
           <li><b>Rummage or pour.</b> Everything seen is remembered, so the next piece is quicker.</li>
         </ol>
         <div class="row">
@@ -55,7 +55,21 @@
       <div class="tbtns">
         <button type="button" class="primary" id="btn-piece">Choose piece</button>
         <button type="button" id="btn-colour" disabled>Colour</button>
+        <button type="button" id="btn-studs" disabled>Bumps: any</button>
         <button type="button" id="btn-size" disabled>Size: any</button>
+      </div>
+    </div>
+    <div id="studbar" class="sizebar" hidden>
+      <div class="stepper">
+        <span>Bumps on top of the piece</span>
+        <button type="button" data-d="-1" aria-label="One bump fewer">&minus;</button>
+        <output aria-live="polite">any</output>
+        <button type="button" data-d="1" aria-label="One bump more">+</button>
+      </div>
+      <p class="hint">With the bumps set, it counts the bumps it can see on each candidate and measures the piece against them, so pieces with more bumps, or too small or too big for that many, are dropped.</p>
+      <div class="row">
+        <button type="button" data-d="x">Any number</button>
+        <button type="button" class="primary" id="studs-done">Done</button>
       </div>
     </div>
     <div id="sizebar" class="sizebar" hidden>
@@ -111,6 +125,13 @@
       <label for="ref-sens">Outline: tighter or looser</label>
       <input type="range" id="ref-sens" min="3" max="24" value="8" step="1">
       <p id="ref-result" class="msg"></p>
+      <div class="stepper" id="ref-studs">
+        <span>Bumps on top of the piece</span>
+        <button type="button" data-d="-1" aria-label="One bump fewer">&minus;</button>
+        <output aria-live="polite">any</output>
+        <button type="button" data-d="1" aria-label="One bump more">+</button>
+        <button type="button" data-d="x">Not sure</button>
+      </div>
       <button type="button" id="ref-other">Wrong outline? Try the other method</button>
     </div>
     <div class="row end">
@@ -141,17 +162,19 @@
     <input type="range" id="set-tol" min="5" max="22" step="1">
     <label for="set-detail">Detail (higher finds smaller pieces, runs slower)</label>
     <select id="set-detail"><option value="480">Low</option><option value="640">Medium</option><option value="800">High</option><option value="1024">Very high</option></select>
-    <label class="check"><input type="checkbox" id="set-beep"> Beep when a likely match appears</label>
-    <label class="check"><input type="checkbox" id="set-ticks"> Soft ticks as pieces are indexed</label>
+    <label class="check"><input type="checkbox" id="set-beep"> Sound for matches: a blip for likely, a buzz for possible</label>
+    <label class="check"><input type="checkbox" id="set-maybe"> Show possible matches too, not only likely ones</label>
     <label class="check"><input type="checkbox" id="set-haptic"> Vibrate too, where the phone allows it</label>
     <h3>Getting the most from it</h3>
     <ul class="tips">
-      <li>Colour, size and outline are what it matches. It narrows the pile to candidates; it cannot tell two similar parts apart, and it only sees what is on top.</li>
+      <li>It matches colour, outline, size and the number of bumps. A yellow box and a blip mean the bumps were counted and fit; a thin white box and a buzz mean the colour and size fit but the bumps could not be seen.</li>
+      <li>Set the bumps for every piece. It is what rules out the smaller and bigger pieces of the same colour.</li>
+      <li>It narrows the pile to candidates; it does not know part numbers, and it only sees what is on top.</li>
       <li>It works best close up, following your hand as you rummage: a piece should be at least a fingertip wide on screen. A view of the whole pile only catches the big, obvious pieces.</li>
       <li>Good, even light matters more than anything else.</li>
       <li>Pile mode keeps a map, so hold the phone fairly steady or prop it up. Sliding it slowly across the pile is fine.</li>
       <li>Pour mode is for scooping and letting pieces slide past a propped phone. It beeps and keeps a still of each match.</li>
-      <li>Set the size once a piece is chosen. It cuts false alarms more than any other setting.</li>
+      <li>Bumps need to be a few pixels across to be counted, so closer is better. Setting the size as well helps when they cannot be seen.</li>
       <li>Tap a boxed piece to say yes or no. Yes teaches it the real colour and size.</li>
       <li>On an iPhone the ring/silent switch also mutes these sounds.</li>
     </ul>

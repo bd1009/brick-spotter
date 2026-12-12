@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
 
   // ------------------------------------------------------------- settings
-  const DEFAULTS = { strict: 52, tol: 11, detail: 640, beep: true, ticks: true, haptic: true, sound: true };
+  const DEFAULTS = { strict: 52, tol: 11, detail: 640, beep: true, maybe: true, haptic: true, sound: true };
   let settings = Object.assign({}, DEFAULTS);
   try { Object.assign(settings, JSON.parse(localStorage.getItem('brickspotter.settings') || '{}')); } catch (e) { /* private mode */ }
   const save = () => { try { localStorage.setItem('brickspotter.settings', JSON.stringify(settings)); } catch (e) { /* ignore */ } };
@@ -12,13 +12,18 @@
   const S = {
     running: false, paused: false, kind: null, mode: 'pile', facing: 'environment', stream: null, img: null,
     sw: 0, sh: 0, pw: 0, ph: 0, ox: 0, oy: 0, regs: [], matches: [], data: null, target: null, ask: null, pick: false,
-    chip: -1, ghostUntil: 0, lastBeep: 0, prev: [], fps: 0, found: 0, wake: null, tickAt: 0,
+    chip: -1, ghostUntil: 0, lastBeep: 0, prev: [], fps: 0, found: 0, wake: null, frame: 0, scan: 0, learn: 0,
   };
-  const seg = new BS.Segmenter(), motion = new BS.Motion(), cat = new BS.Catalogue();
+  const seg = new BS.Segmenter(), motion = new BS.Motion(), cat = new BS.Catalogue(), studScale = new BS.StudScale();
+  // Close-ups of candidate pieces (for counting bumps) and a sample tile (for judging how big a bump looks).
+  const atlas = document.createElement('canvas'), actx = atlas.getContext('2d', { willReadFrequently: true });
+  atlas.width = 512; atlas.height = 384;
+  const tile = document.createElement('canvas'), tctx = tile.getContext('2d', { willReadFrequently: true }), tileG = new Float32Array(256 * 256);
+  tile.width = tile.height = 256;
   const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
   const view = $('view'), vctx = view.getContext('2d');
   const video = $('video');
-  window.__bs = { S, cat, motion, settings };
+  window.__bs = { S, cat, motion, settings, scale: studScale };
 
   // ---------------------------------------------------------------- sound
   const Sound = {
@@ -40,13 +45,14 @@
       o.connect(g); g.connect(c.destination);
       o.start(t0); o.stop(t0 + dur + 0.03);
     },
-    // A soft purr: one short low tick per newly indexed piece.
-    ticks(n) {
-      if (settings.haptic && navigator.vibrate) { try { navigator.vibrate(6); } catch (e) { /* ignore */ } }
-      if (!settings.ticks || !this.ok()) return;
+    // "Bzz": a possible match, not a sure one.
+    buzz() {
+      if (settings.haptic && navigator.vibrate) { try { navigator.vibrate(25); } catch (e) { /* ignore */ } }
+      if (!settings.beep || !this.ok()) return;
       const t = this.ctx.currentTime;
-      for (let i = 0; i < n; i++) this.tone(430 + Math.random() * 60, 240, t + i * 0.03 + Math.random() * 0.008, 0.02, 0.06, 'triangle');
+      for (let i = 0; i < 5; i++) this.tone(430 + Math.random() * 60, 240, t + i * 0.022, 0.02, 0.14, 'triangle');
     },
+    // Two-note blip: a likely match. Higher pitch for a better one.
     match(score) {
       if (settings.haptic && navigator.vibrate) { try { navigator.vibrate([45, 40, 45]); } catch (e) { /* ignore */ } }
       if (!settings.beep || !this.ok()) return;
@@ -103,7 +109,7 @@
   }
   function begin() {
     S.running = true; S.paused = false; S.sw = S.sh = 0;
-    motion.reset(); cat.clear(); S.prev = []; S.matches = []; S.regs = [];
+    motion.reset(); cat.clear(); studScale.reset(); S.prev = []; S.matches = []; S.regs = [];
     $('intro').hidden = true; view.hidden = false; $('hud').hidden = false; $('runrow').hidden = false;
     $('btn-flip').hidden = S.kind !== 'camera'; $('btn-pause').textContent = 'Pause';
     $('ref-live').disabled = false;
@@ -121,7 +127,7 @@
   function layout() {
     const scale = settings.detail / Math.max(S.sw, S.sh);
     const pw = Math.max(64, Math.round(S.sw * scale)), ph = Math.max(64, Math.round(S.sh * scale));
-    if (pw !== S.pw || ph !== S.ph) { S.pw = pw; S.ph = ph; proc.width = pw; proc.height = ph; motion.reset(); cat.clear(); S.prev = []; }
+    if (pw !== S.pw || ph !== S.ph) { S.pw = pw; S.ph = ph; proc.width = pw; proc.height = ph; motion.reset(); cat.clear(); studScale.reset(); S.prev = []; }
     const availW = $('stage').clientWidth - 2, maxH = Math.max(240, window.innerHeight * 0.62);
     const cssW = Math.min(availW, maxH * S.sw / S.sh), cssH = cssW * S.sh / S.sw;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -154,25 +160,95 @@
     const regs = seg.run(data, w, h, { minArea: Math.max(24, Math.round(34 * (w * h) / (640 * 480))), maxArea: w * h * 0.2, edge: 12 });
     let ox = 0, oy = 0;
     if (pile) { motion.update(data, w, h); ox = motion.ox; oy = motion.oy; }
-    const fresh = cat.update(regs, ox, oy, w, h, now, pile);
+    cat.update(regs, ox, oy, w, h, now, pile);
     S.regs = regs; S.ox = ox; S.oy = oy;
-    if (fresh.length && now - S.tickAt > 90) { S.tickAt = now; Sound.ticks(Math.min(fresh.length, 4)); }
     const t = S.target, matches = [];
     if (t) {
       t.size = t.sizeFrac > 0 ? t.sizeFrac * w : 0;
-      const opt = scoreOpt(), thr = settings.strict / 100;
+      const opt = scoreOpt(), thr = settings.strict / 100, bumps = t.studs != null;
+      // With the bump size known, a piece is sized in bumps instead of pixels, so it holds at any distance.
+      const rhoP = bumps && t.studs > 0 ? studScale.rho * w : 0;
+      const cands = [];
+      for (const r of regs) {
+        r.sure = false;
+        r.parts = r.edge ? null : BS.scoreParts(r, t, opt);
+        if (r.parts && rhoP > 0) r.parts.size = BS.studFit(r.long * r.short, rhoP, t.studs, false);
+        r.base = BS.combine(r.parts);
+        const it = r.item;
+        // Worth a close look: the right colour and roughly the right size, whatever the outline. Pieces looked at least get priority.
+        if (bumps && r.parts && r.parts.colour * (rhoP > 0 ? BS.studFit(r.long * r.short, rhoP, t.studs, true) : r.parts.size) >= thr * 0.9 && !(it && it.rejected)) { r.pri = r.base - 0.06 * Math.min(8, it ? it.sn || 0 : 0); cands.push(r); }
+      }
+      if (bumps) {
+        S.frame++;
+        if (S.frame % (studScale.rho > 0 ? 6 : 2) === 0) { scanScale(); studScale.tick(); }
+        // Until the bump size is known pieces cannot be sized, so hold the alerts for a few seconds.
+        if (studScale.rho > 0 || t.studs === 0) S.learn = 0; else if (!S.learn) S.learn = now;
+        cands.sort((a, b) => b.pri - a.pri);
+        countBumps(cands, t);
+      }
       for (const r of regs) {
         if (r.edge) { r.score = 0; continue; }
-        const s = BS.score(r, t, opt);
-        r.score = s;
         const it = r.item;
+        let s = r.base;
+        if (bumps) {
+          let v = r.v === undefined ? 0 : r.v;
+          if (it) {
+            if (r.v !== undefined) { it.sv = (it.sv || 0) * 0.85 + r.v; it.sn = (it.sn || 0) + 1; }
+            // A piece that stays put is judged on several looks, not one.
+            // Once made, a call stands until the evidence has clearly faded.
+            if (it.sn >= 2) v = it.sv > 1 || (it.v > 0 && it.sv > 0.4) ? 1 : it.sv < -1 || (it.v < 0 && it.sv < -0.4) ? -1 : 0;
+            else if (r.v === undefined && it.sn) v = Math.sign(it.sv);
+            it.v = v;
+          }
+          if (v > 0 && rhoP > 0) r.parts.size = BS.studFit(r.long * r.short, rhoP, t.studs, true);
+          s = BS.combine(r.parts, v);
+          r.sure = v > 0 && s >= thr;
+        } else r.sure = s >= Math.min(0.9, thr + 0.2);
+        r.score = s;
         if (it) { it.score = it.hits <= 1 ? s : it.score * 0.5 + s * 0.5; if (it.rejected) continue; }
-        if (s >= thr) matches.push(r);
+        if (s >= thr && (r.sure || settings.maybe)) matches.push(r);
       }
-      matches.sort((a, b) => b.score - a.score);
-      alertMatches(matches, now);
+      matches.sort((a, b) => (b.sure - a.sure) || (b.score - a.score));
+      if (!(bumps && S.learn && now - S.learn < 4000)) alertMatches(matches, now);
     }
     S.matches = matches;
+  }
+  // Count the bumps on the best candidates, each in a close-up taken from the full-size frame.
+  function countBumps(cands, t) {
+    const src = S.kind === 'image' ? S.img : video, f = S.sw / S.pw, rhoP = studScale.rho * S.pw, n = rhoP > 0 ? Math.min(cands.length, 12) : 0, jobs = [];
+    for (let i = 0; i < n; i++) {
+      const r = cands[i], m = Math.round(0.12 * r.short + 1);
+      const x0 = Math.max(0, r.x0 - m), y0 = Math.max(0, r.y0 - m), x1 = Math.min(S.pw - 1, r.x1 + m), y1 = Math.min(S.ph - 1, r.y1 + m);
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      // Zoom each close-up so a bump is about 10 pixels in radius.
+      const want = Math.min(10 / rhoP, 1.5 * f, 126 / Math.max(bw, bh));
+      const cw = Math.max(8, Math.round(bw * want)), ch = Math.max(8, Math.round(bh * want)), ax = (i % 4) * 128, ay = (i >> 2) * 128;
+      actx.drawImage(src, x0 * f, y0 * f, bw * f, bh * f, ax, ay, cw, ch);
+      jobs.push({ r, x0, y0, sc: cw / bw, cw, ch, ax, ay });
+    }
+    if (!n) return;
+    const d = actx.getImageData(0, 0, 512, (((n - 1) >> 2) + 1) * 128).data;
+    for (const j of jobs) {
+      const rExp = rhoP * j.sc;
+      let res = null;
+      // Hollow bumps show their inner ring, which is smaller, so look a little below the expected size too.
+      if (rExp >= 3.2) res = BS.studsInCrop(d, 512, j.ax, j.ay, j.cw, j.ch, seg.label, S.pw, j.r.id, j.x0, j.y0, j.sc, Math.floor(rExp * 0.6), Math.ceil(rExp * 1.35), 0.62);
+      j.r.bumps = res ? res.count : 0;
+      j.r.v = BS.studVerdict(j.r.bumps, t.studs);
+    }
+  }
+  // Look for bumps of any colour in one part of the frame, to learn how big a bump looks from here.
+  // Three sizes of sample area take turns, so it works both far from the pile and close up.
+  function scanScale() {
+    const src = S.kind === 'image' ? S.img : video, k = S.scan++, frac = [0.14, 0.24, 0.4][k % 3], side = frac * S.sw, g = ((k / 3) | 0) % 9;
+    if (side < 60) return;
+    tctx.drawImage(src, (S.sw - side) * (0.15 + 0.35 * (g % 3)), Math.max(0, (S.sh - side) * (0.15 + 0.35 * ((g / 3) | 0))), side, side, 0, 0, 256, 256);
+    const d = tctx.getImageData(0, 0, 256, 256).data;
+    for (let i = 0, p = 0; i < 65536; i++, p += 4) tileG[i] = (2 * d[p] + 5 * d[p + 1] + d[p + 2]) / 8;
+    // Radii under 6 pixels are too coarse to measure a size from; bigger circles are less often chance.
+    const res = BS.findStuds(tileG, 256, 256, 6, 20, null, 0.69);
+    // A circle found at the very end of the size range may really be smaller or bigger, so it says nothing.
+    for (const q of res.all) if (q.cover >= 0.75 && q.r > 6.6 && q.r < 19.4) studScale.add(q.r / 256 * frac, q.r / 6);
   }
   // Beep once for each new likely match. A match counts once it has held for a
   // few frames: either as the same remembered piece, or by showing up close to
@@ -180,7 +256,7 @@
   // the pieces are moving.
   function alertMatches(matches, now) {
     const pour = S.mode === 'pour', D = S.pw * 0.22, carry = pour ? D : S.pw * 0.1, need = pour ? 2 : 3, next = [];
-    let ring = null;
+    let ring = null, ringLvl = 0;
     for (const r of matches) {
       const it = r.item;
       let near = null, nd = D;
@@ -189,20 +265,31 @@
         if (d < nd && Math.abs(Math.log(p.size / r.size)) < 0.5) { near = p; nd = d; }
       }
       const streak = near ? near.streak + 1 : 1;
-      let done = !!(it && it.beeped) || !!(near && near.beeped && nd < carry);
-      if (!done && (streak >= need || (!!it && it.hits >= need))) { done = true; if (!ring) ring = r; }
-      if (done && it) it.beeped = true;
-      next.push({ x: r.cx, y: r.cy, size: r.size, beeped: done, streak });
+      // 1 = buzzed as possible, 2 = blipped as likely. A possible match that firms up still gets its blip.
+      const lvl = r.sure ? 2 : 1;
+      let had = Math.max(it ? it.beeped || 0 : 0, near && nd < carry ? near.beeped : 0);
+      if (had < lvl && (streak >= need || (!!it && it.hits >= need))) { had = lvl; if (lvl > ringLvl) { ring = r; ringLvl = lvl; } }
+      if (it) it.beeped = Math.max(it.beeped || 0, had);
+      next.push({ x: r.cx, y: r.cy, size: r.size, beeped: had, streak });
     }
     S.prev = next;
-    if (ring && now - S.lastBeep > 450) { S.lastBeep = now; Sound.match(ring.score); snapshot(ring, now); }
+    if (ring && now - S.lastBeep > 450) {
+      S.lastBeep = now;
+      if (ringLvl === 2) Sound.match(ring.score); else Sound.buzz();
+      snapshot(ring, now, ringLvl === 2);
+    }
   }
   function rescoreAll() {
     const t = S.target;
     if (!t) return;
     t.size = t.sizeFrac > 0 ? t.sizeFrac * (S.pw || 640) : 0;
     const opt = scoreOpt();
-    for (const it of cat.items) { it.score = BS.score(it, t, opt); it.beeped = false; }
+    const rhoP = t.studs > 0 ? studScale.rho * (S.pw || 640) : 0;
+    for (const it of cat.items) {
+      const p = BS.scoreParts(it, t, opt);
+      if (p && rhoP > 0) p.size = BS.studFit(it.size * it.size / Math.max(0.3, it.feat[2]), rhoP, t.studs, it.v > 0);
+      it.score = BS.combine(p, t.studs != null ? it.v || 0 : undefined); it.beeped = 0;
+    }
     S.prev = [];
   }
 
@@ -256,7 +343,7 @@
     // Likely matches in view right now.
     const list = S.matches;
     for (let i = Math.min(list.length, 30) - 1; i >= 0; i--) {
-      const r = list[i], strong = r.score >= Math.min(0.9, thr + 0.2);
+      const r = list[i], strong = r.sure;
       const pad = 4 * u, x = r.x0 * k - pad, y = r.y0 * k - pad, w = (r.x1 - r.x0 + 1) * k + 2 * pad, h = (r.y1 - r.y0 + 1) * k + 2 * pad;
       roundRect(c, x, y, w, h, 5 * u);
       c.lineWidth = (strong ? 6 : 4.5) * u; c.strokeStyle = 'rgba(0,0,0,0.8)'; c.stroke();
@@ -277,7 +364,8 @@
     }
     const hud = $('hud');
     const lost = S.mode === 'pile' && !motion.ok && S.kind !== 'image';
-    hud.textContent = Math.round(S.fps) + ' fps · ' + S.regs.length + ' patches' + (lost ? ' · moved too fast, map may be off' : '');
+    hud.textContent = Math.round(S.fps) + ' fps · ' + S.regs.length + ' patches' + (t && t.studs > 0 && S.learn ? (Date.now() - S.learn < 4000 ? ' · measuring the bumps' : ' · bumps too small to measure, move closer') : '') +
+      (lost ? ' · moved too fast, map may be off' : '');
     hud.classList.toggle('lost', lost);
   }
   function ago(ms) {
@@ -285,7 +373,7 @@
     return s < 60 ? s + 's' : Math.round(s / 60) + 'm';
   }
   // A still of the moment it beeped, with the piece ringed.
-  function snapshot(r, now) {
+  function snapshot(r, now, sure) {
     const src = S.kind === 'image' ? S.img : video, f = S.sw / S.pw;
     const side = Math.max(S.pw * 0.26, Math.max(r.x1 - r.x0, r.y1 - r.y0) * 2.6);
     const cv = document.createElement('canvas'); cv.width = cv.height = 208;
@@ -294,7 +382,7 @@
     c.drawImage(src, (r.cx - side / 2) * f, (r.cy - side / 2) * f, side * f, side * f, 0, 0, 208, 208);
     const rad = Math.max(16, Math.max(r.x1 - r.x0, r.y1 - r.y0) * 0.62 * 208 / side);
     c.lineWidth = 7; c.strokeStyle = 'rgba(0,0,0,0.8)'; c.beginPath(); c.arc(104, 104, rad, 0, 6.283); c.stroke();
-    c.lineWidth = 3.5; c.strokeStyle = '#f2cd37'; c.beginPath(); c.arc(104, 104, rad, 0, 6.283); c.stroke();
+    c.lineWidth = 3.5; c.strokeStyle = sure ? '#f2cd37' : '#ffffff'; c.beginPath(); c.arc(104, 104, rad, 0, 6.283); c.stroke();
     const fig = document.createElement('figure'), cap = document.createElement('figcaption');
     cap.dataset.t = String(now); cap.textContent = 'just now';
     fig.appendChild(cv); fig.appendChild(cap);
@@ -315,10 +403,10 @@
     else {
       let rem = 0;
       if (S.mode === 'pile') for (const it of cat.items) if (!it.now && it.hits >= 3 && !it.rejected && it.score >= thr) rem++;
-      const n = S.matches.length;
-      status = (n ? n + (n === 1 ? ' likely match' : ' likely matches') + ' in view' : 'Nothing like it in view') +
+      const n = S.matches.length, sure = S.matches.filter((r) => r.sure).length, poss = n - sure;
+      status = (n ? (sure ? sure + ' likely' : '') + (sure && poss ? ', ' : '') + (poss ? poss + ' possible' : '') + ' in view' : 'Nothing like it in view') +
         (rem ? ' · ' + rem + ' remembered' : '') + (S.found ? ' · ' + S.found + ' found' : '');
-      if (n > 12 && !t.sizeFrac) status += '. Set the size to narrow it down.';
+      if (n > 12 && !t.sizeFrac && t.studs == null) status += '. Set the bumps or the size to narrow it down.';
     }
     $('t-status').textContent = status;
     // catalogue
@@ -383,7 +471,7 @@
     const t = S.target, th = $('thumb'), c = th.getContext('2d');
     c.clearRect(0, 0, 112, 112);
     c.fillStyle = '#566078'; c.fillRect(0, 0, 112, 112);
-    $('btn-colour').disabled = !t; $('btn-size').disabled = !t;
+    $('btn-colour').disabled = !t; $('btn-size').disabled = !t; $('btn-studs').disabled = !t;
     if (!t) return;
     paintMask(t);
     const s = Math.min(88 / t.mw, 88 / t.mh);
@@ -392,6 +480,8 @@
     $('t-name').textContent = t.colourName + ' piece';
     $('btn-piece').textContent = 'Next piece';
     $('btn-size').textContent = t.sizeFrac > 0 ? 'Size: set' : 'Size: any';
+    $('btn-studs').textContent = 'Bumps: ' + (t.studs == null ? 'any' : t.studs);
+    showBarStuds();
     for (const b of $('palette').children) b.classList.toggle('on', Number(b.dataset.p) === t.pal);
   }
   function setColour(lab, name, pal) {
@@ -403,7 +493,7 @@
 
   // ------------------------------------------------------- choosing a piece
   const ref = $('ref'), rctx = ref.getContext('2d', { willReadFrequently: true });
-  const R = { img: null, sel: null, tap: null, live: false, flip: false };
+  const R = { img: null, sel: null, tap: null, live: false, flip: false, studs: null };
   function loadRef(source, sw, sh, live) {
     const s = Math.min(1, 900 / Math.max(sw, sh));
     ref.width = Math.round(sw * s); ref.height = Math.round(sh * s);
@@ -431,12 +521,48 @@
       }
     }
     rctx.putImageData(out, 0, 0);
+    R.studs = s ? countRefBumps(s) : null; showRefStuds();
     $('ref-tools').hidden = false; $('ref-go').disabled = !s; $('ref-go-colour').disabled = !s;
     $('ref-result').className = s ? 'hint' : 'msg';
     $('ref-result').textContent = s
-      ? 'Looks like ' + BS.PALETTE[BS.nearestPalette(s.lab[0], s.lab[1], s.lab[2])].name.toLowerCase() + '. If the outline is off, tap again or move the slider.'
+      ? 'Looks like ' + BS.PALETTE[BS.nearestPalette(s.lab[0], s.lab[1], s.lab[2])].name.toLowerCase() + (R.studs ? ' with ' + R.studs + (R.studs === 1 ? ' bump' : ' bumps') : '') +
+        '. If the outline is off, tap again or move the slider.'
       : 'No clear outline there. Tap the middle of the piece, or move the slider.';
   }
+  // Count the bumps on the chosen piece in the photo (works on real pieces; drawings usually need it set by hand).
+  function countRefBumps(s) {
+    const w = ref.width, short = Math.sqrt(Math.max(1, s.area * s.feat[0] / Math.max(0.2, s.feat[2])));
+    const k = Math.min(1.5, 80 / short), cw = Math.max(8, Math.round(s.w * k)), ch = Math.max(8, Math.round(s.h * k));
+    if (cw * ch > 90000) return null;
+    const g = new Float32Array(cw * ch), mask = new Uint8Array(cw * ch), d = R.img.data;
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const px = Math.min(s.w - 1, Math.floor(x / k)), py = Math.min(s.h - 1, Math.floor(y / k)), p = ((s.y + py) * w + s.x + px) * 4;
+      g[y * cw + x] = (2 * d[p] + 5 * d[p + 1] + d[p + 2]) / 8;
+      mask[y * cw + x] = s.mask[py * s.w + px];
+    }
+    const res = BS.findStuds(g, cw, ch, Math.max(3, 0.07 * short * k), Math.min(40, 0.42 * short * k), mask, 0.69);
+    return res.count > 0 ? res.count : null;
+  }
+  // A small "- n +" control for the number of bumps; null means not set.
+  function stepper(el, get, set) {
+    const out = el.querySelector('output');
+    el.addEventListener('click', (e) => {
+      const d = e.target.dataset.d;
+      if (d === undefined) return;
+      const v = get();
+      set(d === 'x' ? null : v == null ? (d === '1' ? 1 : 0) : Math.max(0, Math.min(48, v + Number(d))));
+    });
+    return () => { const v = get(); out.textContent = v == null ? 'any' : String(v); };
+  }
+  const showRefStuds = stepper($('ref-studs'), () => R.studs, (v) => { R.studs = v; showRefStuds(); });
+  const showBarStuds = stepper($('studbar'), () => (S.target ? S.target.studs : null), (v) => {
+    if (!S.target) return;
+    S.target.studs = v;
+    for (const it of cat.items) { it.sv = 0; it.sn = 0; it.v = 0; }
+    rescoreAll(); updateTargetUI();
+  });
+  $('btn-studs').addEventListener('click', () => { $('studbar').hidden = !$('studbar').hidden; $('sizebar').hidden = true; });
+  $('studs-done').addEventListener('click', () => { $('studbar').hidden = true; });
   ref.addEventListener('click', (e) => {
     const b = ref.getBoundingClientRect();
     R.tap = [Math.round((e.clientX - b.left) / b.width * ref.width), Math.round((e.clientY - b.top) / b.height * ref.height)];
@@ -470,9 +596,10 @@
       mask: s.mask, mw: s.w, mh: s.h, area: s.area, scanLab: s.lab.slice(), views: [s.feat.slice()],
       // A scan from the live view shares the pile's light and distance, so keep its exact colour and size.
       lab: R.live ? s.lab.slice() : BS.PALETTE[pal].lab.slice(), colourName: BS.PALETTE[pal].name, pal,
-      sizeFrac: R.live ? s.size / ref.width : 0, size: 0, maskCanvas: null,
+      sizeFrac: R.live ? s.size / ref.width : 0, size: 0, maskCanvas: null, studs: R.studs,
     };
     S.found = 0;
+    for (const it of cat.items) { it.sv = 0; it.sn = 0; it.v = 0; }
     rescoreAll(); updateTargetUI(); closeSheets(); refreshPanels();
     if (askColour) openSheet('sheet-colour');
   }
@@ -512,7 +639,7 @@
   // size
   const sizeFromSlider = (v) => 0.012 * Math.pow(0.3 / 0.012, v / 100);
   $('btn-size').addEventListener('click', () => {
-    const bar = $('sizebar'); bar.hidden = !bar.hidden;
+    const bar = $('sizebar'); bar.hidden = !bar.hidden; $('studbar').hidden = true;
     const t = S.target;
     if (!bar.hidden && t && t.sizeFrac > 0) $('size-range').value = String(Math.round(100 * Math.log(t.sizeFrac / 0.012) / Math.log(0.3 / 0.012)));
     if (!bar.hidden) S.ghostUntil = performance.now() + 2500;
@@ -614,7 +741,7 @@
   };
   bind('set-strict', 'strict', 'out-strict', (v) => (v < 45 ? '(loose)' : v > 65 ? '(strict)' : '(medium)'));
   bind('set-tol', 'tol', 'out-tol', (v) => (v < 9 ? '(narrow)' : v > 14 ? '(wide)' : '(medium)'));
-  bind('set-detail', 'detail'); bind('set-beep', 'beep'); bind('set-ticks', 'ticks'); bind('set-haptic', 'haptic');
+  bind('set-detail', 'detail'); bind('set-beep', 'beep'); bind('set-maybe', 'maybe'); bind('set-haptic', 'haptic');
 
   window.addEventListener('resize', () => { if (S.running && S.sw) { layout(); if (S.data) draw(proc); } });
   document.addEventListener('visibilitychange', () => {

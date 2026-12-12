@@ -374,10 +374,11 @@
   // --------------------------------------------------------------- scoring
   const SHAPE_SIGMA = [0.24, 0.16, 0.2, 0.13];
   // target: {lab:[L,a,b], views:[feat...], size:number|0}
-  BS.score = function (r, target, opt) {
+  // The three parts of a match, each 0..1: colour, outline, size. Null when the colour is far off.
+  BS.scoreParts = function (r, target, opt) {
     const dc = colourDist(r.L, r.a, r.b, target.lab[0], target.lab[1], target.lab[2]);
     const sc = Math.exp(-0.5 * (dc / opt.colourTol) * (dc / opt.colourTol));
-    if (sc < 0.05) return 0;
+    if (sc < 0.05) return null;
     let ss = 0;
     for (const v of target.views) {
       let d = 0;
@@ -387,8 +388,164 @@
     }
     let sz = 1;
     if (target.size > 0) { const e = Math.log(r.size / target.size) / opt.sizeTol; sz = Math.exp(-0.5 * e * e); }
-    return sc * (0.4 + 0.6 * ss) * sz;
+    return { colour: sc, shape: ss, size: sz };
   };
+  // v is the stud verdict (1 fits, -1 does not, 0 not seen); leave it out when studs are not in play.
+  // With studs in play the outline counts for less: a booklet drawing and a real piece seen from
+  // above have different outlines, while the stud count and the size in studs hold from any side.
+  BS.combine = function (p, v) {
+    if (!p) return 0;
+    const plain = p.colour * (0.4 + 0.6 * p.shape) * p.size;
+    return v === undefined ? plain : v > 0 ? p.colour * p.size * (0.85 + 0.15 * p.shape) : v < 0 ? plain * 0.25 : p.colour * p.size * (0.7 + 0.3 * p.shape);
+  };
+  BS.score = function (r, target, opt) { return BS.combine(BS.scoreParts(r, target, opt)); };
+
+  // ------------------------------------------------------------------ studs
+  // Finds the round bumps (studs) in a small grey picture. Every edge pixel
+  // votes for the circle centres it could belong to, and remembers which
+  // side of the centre it lies on; a centre counts when it is supported most
+  // of the way round. Working by direction rather than by vote count keeps
+  // clutter and straight edges from adding up to a circle.
+  const ST = { n: 0, cap: 0 };
+  const POP = new Uint8Array(65536);
+  for (let i = 1; i < 65536; i++) POP[i] = POP[i >> 1] + (i & 1);
+  BS.findStuds = function (g, w, h, rMin, rMax, mask, cover, pairs) {
+    const n = w * h, none = { count: 0, r: 0, circles: [], all: [] };
+    rMin = Math.max(2, Math.floor(rMin)); rMax = Math.max(rMin, Math.ceil(rMax));
+    const nr = rMax - rMin + 1;
+    if (w < 8 || h < 8) return none;
+    if (ST.n < n) { ST.ux = new Float32Array(n); ST.uy = new Float32Array(n); ST.mg = new Float32Array(n); ST.n = n; }
+    if (ST.cap < n * nr) { ST.acc = new Uint16Array(n * nr); ST.cap = n * nr; }
+    const ux = ST.ux, uy = ST.uy, mg = ST.mg, acc = ST.acc;
+    acc.fill(0, 0, n * nr); mg.fill(0, 0, n);
+    let sum = 0, sum2 = 0, cnt = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = (g[i - w + 1] + 2 * g[i + 1] + g[i + w + 1]) - (g[i - w - 1] + 2 * g[i - 1] + g[i + w - 1]);
+      const gy = (g[i + w - 1] + 2 * g[i + w] + g[i + w + 1]) - (g[i - w - 1] + 2 * g[i - w] + g[i - w + 1]);
+      const m = Math.sqrt(gx * gx + gy * gy) / 8;
+      mg[i] = m;
+      if (m > 0) { ux[i] = gx / (8 * m); uy[i] = gy / (8 * m); }
+      sum += m; sum2 += m * m; cnt++;
+    }
+    const mean = sum / cnt, thr = Math.max(3, mean + 0.3 * Math.sqrt(Math.max(0, sum2 / cnt - mean * mean)));
+    for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+      const i = y * w + x, m = mg[i];
+      if (m < thr) continue;
+      const dx = ux[i], dy = uy[i];
+      // Keep only the crest of each edge.
+      const sx = dx > 0.38 ? 1 : dx < -0.38 ? -1 : 0, sy = dy > 0.38 ? 1 : dy < -0.38 ? -1 : 0;
+      if (mg[i + sy * w + sx] > m || mg[i - sy * w - sx] >= m) continue;
+      const sA = Math.floor((Math.atan2(-dy, -dx) + Math.PI) * 2.5464790894703255) & 15, bA = 1 << sA, bB = 1 << ((sA + 8) & 15);
+      for (let ri = 0; ri < nr; ri++) {
+        const r = rMin + ri, o = ri * n;
+        let cx = Math.round(x + dx * r), cy = Math.round(y + dy * r);
+        if (cx >= 0 && cy >= 0 && cx < w && cy < h) acc[o + cy * w + cx] |= bA;
+        cx = Math.round(x - dx * r); cy = Math.round(y - dy * r);
+        if (cx >= 0 && cy >= 0 && cx < w && cy < h) acc[o + cy * w + cx] |= bB;
+      }
+    }
+    const peaks = [], minPc = Math.ceil((cover || 0.69) * 16), minPairs = pairs || 0;
+    for (let ri = 0; ri < nr; ri++) {
+      const r = rMin + ri, o = ri * n;
+      for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+        const i = y * w + x, a = o + i;
+        if (mask && !mask[i]) continue;
+        const m = acc[a - w - 1] | acc[a - w] | acc[a - w + 1] | acc[a - 1] | acc[a] | acc[a + 1] | acc[a + w - 1] | acc[a + w] | acc[a + w + 1];
+        const pc = POP[m];
+        if (pc < minPc) continue;
+        // A stud lit from one side shows as two arcs facing each other, so support has to come from opposite sides.
+        if (POP[m & (m >> 8) & 255] < minPairs) continue;
+        const conc = POP[acc[a]] * 2 + POP[acc[a - 1]] + POP[acc[a + 1]] + POP[acc[a - w]] + POP[acc[a + w]];
+        peaks.push({ x, y, r, cover: pc / 16, s: pc + conc * 0.02 + r * 0.001 });
+      }
+    }
+    if (!peaks.length) return none;
+    peaks.sort((a, b) => b.s - a.s);
+    const all = [];
+    for (let k = 0; k < peaks.length && all.length < 80; k++) {
+      const p = peaks[k];
+      let clash = false;
+      for (const q of all) { const dx = p.x - q.x, dy = p.y - q.y, lim = 1.5 * Math.max(p.r, q.r); if (dx * dx + dy * dy < lim * lim) { clash = true; break; } }
+      if (!clash) all.push(p);
+    }
+    // Sharpen each radius to a fraction of a pixel from how well its neighbours in size are supported.
+    const pcAt = (x, y, ri) => {
+      const a = ri * n + y * w + x;
+      return POP[acc[a - w - 1] | acc[a - w] | acc[a - w + 1] | acc[a - 1] | acc[a] | acc[a + 1] | acc[a + w - 1] | acc[a + w] | acc[a + w + 1]];
+    };
+    for (const p of all) {
+      const ri = p.r - rMin, c = pcAt(p.x, p.y, ri) - 6, lo = ri > 0 ? Math.max(0, pcAt(p.x, p.y, ri - 1) - 6) : 0, hi = ri < nr - 1 ? Math.max(0, pcAt(p.x, p.y, ri + 1) - 6) : 0;
+      if (c > 0) p.r += (hi - lo) / (c + lo + hi);
+    }
+    // Studs on one piece are all the same size: keep the best-supported size.
+    let best = [], bw = 0;
+    for (const a of all) {
+      const grp = all.filter((q) => Math.abs(q.r - a.r) <= Math.max(1, a.r * 0.22));
+      const ws = grp.reduce((t, q) => t + q.cover, 0);
+      if (ws > bw) { bw = ws; best = grp; }
+    }
+    return { count: best.length, r: best.reduce((t, q) => t + q.r, 0) / best.length, circles: best, all };
+  };
+  // Studs on one region. rgba holds a close-up of the region at (ax, ay) in a
+  // picture aw pixels wide; close-up pixel (x, y) is frame pixel (x0 + x / sc,
+  // y0 + y / sc). Only centres on the region itself count.
+  const SG = { g: new Float32Array(0), m: new Uint8Array(0) };
+  BS.studsInCrop = function (rgba, aw, ax, ay, cw, ch, label, pw, id, x0, y0, sc, rMin, rMax, cover, pairs) {
+    if (SG.g.length < cw * ch) { SG.g = new Float32Array(cw * ch); SG.m = new Uint8Array(cw * ch); }
+    const g = SG.g, mask = SG.m;
+    const bw = Math.ceil(cw / sc) + 1, bh = Math.ceil(ch / sc) + 1, ph = (label.length / pw) | 0;
+    const rmin = new Int32Array(bh).fill(1e9), rmax = new Int32Array(bh).fill(-1), cmin = new Int32Array(bw).fill(1e9), cmax = new Int32Array(bw).fill(-1);
+    for (let y = 0; y < bh && y0 + y < ph; y++) for (let x = 0; x < bw && x0 + x < pw; x++) if (label[(y0 + y) * pw + x0 + x] === id) {
+      if (x < rmin[y]) rmin[y] = x; if (x > rmax[y]) rmax[y] = x; if (y < cmin[x]) cmin[x] = y; if (y > cmax[x]) cmax[x] = y;
+    }
+    for (let y = 0; y < ch; y++) {
+      const py = Math.min(bh - 1, Math.floor(y / sc));
+      for (let x = 0; x < cw; x++) {
+        const px = Math.min(bw - 1, Math.floor(x / sc)), p = ((ay + y) * aw + ax + x) * 4;
+        g[y * cw + x] = (2 * rgba[p] + 5 * rgba[p + 1] + rgba[p + 2]) / 8;
+        mask[y * cw + x] = px >= rmin[py] && px <= rmax[py] && py >= cmin[px] && py <= cmax[px] ? 1 : 0;
+      }
+    }
+    return BS.findStuds(g, cw, ch, rMin, rMax, mask, cover, pairs);
+  };
+  // Does the count fit a piece with N studs? 1 yes, -1 no (more than N were seen), 0 cannot tell:
+  // seeing fewer proves little, because studs are easily hidden or washed out by glare.
+  BS.studVerdict = function (c, N) { return N == null ? 0 : c > N ? -1 : c === N && N > 0 ? 1 : 0; };
+  // How well a footprint of the given area suits a piece with N studs, 0..1, when a stud is found
+  // with radius r (same units). Measured on real piles, studs sit about 2.85 found-radii apart, so
+  // each stud stands for a cell of 8.1 r^2. Seen from above a piece covers one cell per stud; seen
+  // at an angle its sides add to that, so too big is forgiven more than too small, and more still
+  // once the studs on it have been counted and fit.
+  BS.studFit = function (area, r, N, counted) {
+    if (!(r > 0) || !(N > 0)) return 1;
+    const d = Math.log(area / (8.1 * r * r) / ((counted ? 1.3 : 1.08) * N)), e = d / (counted || d > 0 ? 0.5 : 0.4);
+    return Math.exp(-0.5 * e * e);
+  };
+  // Running guess of how big a stud looks, as a fraction of the frame width.
+  function StudScale() { this.bins = new Float32Array(28); this.sums = new Float32Array(28); this.rho = 0; }
+  StudScale.prototype.reset = function () { this.bins.fill(0); this.sums.fill(0); this.rho = 0; };
+  StudScale.prototype.add = function (rf, wgt) {
+    const b = Math.floor(Math.log(rf / 0.002) / Math.log(0.04 / 0.002) * 28);
+    if (b < 0 || b >= 28) return;
+    this.bins[b] += wgt; this.sums[b] += wgt * rf;
+  };
+  // Call once per sample taken: older evidence fades, then the best-supported size wins.
+  StudScale.prototype.tick = function () {
+    let best = 0, bi = -1, total = 0;
+    for (let i = 0; i < 28; i++) {
+      this.bins[i] *= 0.93; this.sums[i] *= 0.93; total += this.bins[i];
+      const v = this.bins[i] + 0.5 * ((i > 0 ? this.bins[i - 1] : 0) + (i < 27 ? this.bins[i + 1] : 0));
+      if (v > best) { best = v; bi = i; }
+    }
+    let w = 0, s = 0;
+    for (let i = Math.max(0, bi - 1); i <= Math.min(27, bi + 1); i++) { w += this.bins[i]; s += this.sums[i]; }
+    // Real studs are all one size, so they pile up in one place; chance circles are spread out.
+    if (bi < 0 || w < 4 || w < 0.45 * total) { if (w < 1.5) this.rho = 0; return this.rho; }
+    this.rho = s / w;
+    return this.rho;
+  };
+  BS.StudScale = StudScale;
 
   // --------------------------------------------------------- camera motion
   // Follows how the view slides over the pile so positions can be kept in
