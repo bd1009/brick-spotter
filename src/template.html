@@ -26,7 +26,7 @@
       <canvas id="view" hidden></canvas>
       <div id="intro" class="intro">
         <ol>
-          <li><b>Choose the piece.</b> Photograph it, or its picture in the instructions, and tap it.</li>
+          <li><b>Choose the piece.</b> Pick it from your set's parts list, or photograph it or its picture in the instructions.</li>
           <li><b>Start the camera</b> and point it at the pile. Likely matches get a yellow box and a blip, possible ones a white box and a buzz.</li>
           <li><b>Rummage or pour.</b> Everything seen is remembered, so the next piece is quicker.</li>
         </ol>
@@ -115,6 +115,10 @@
   <div class="sheetbody">
     <div class="phead"><h2>Choose the piece</h2><button type="button" data-close>Close</button></div>
     <div class="row">
+      <button type="button" id="ref-set">Pick it from a set's parts list</button>
+    </div>
+    <p class="hint">Or show it a picture:</p>
+    <div class="row">
       <button type="button" class="primary" id="ref-take">Take a photo</button>
       <button type="button" id="ref-choose">Choose a photo</button>
       <button type="button" id="ref-live" disabled>Use the live view</button>
@@ -133,6 +137,10 @@
         <button type="button" data-d="x">Not sure</button>
       </div>
       <button type="button" id="ref-other">Wrong outline? Try the other method</button>
+      <div id="ref-suggest" hidden>
+        <h3 id="ref-suggest-title">Closest pieces in your set</h3>
+        <div id="ref-suggest-list" class="partlist"></div>
+      </div>
     </div>
     <div class="row end">
       <button type="button" id="ref-go-colour" disabled>Find it in another colour</button>
@@ -141,13 +149,35 @@
   </div>
 </div>
 
+<div id="sheet-set" class="sheet" hidden>
+  <div class="sheetbody">
+    <div class="phead"><h2>Parts list of a set</h2><button type="button" data-close>Close</button></div>
+    <div id="set-find">
+      <label for="set-q">Set number or name</label>
+      <input type="search" id="set-q" placeholder="31058 or Mighty Dinosaurs" autocomplete="off" enterkeyhint="search">
+      <p id="set-msg" class="hint">The number is on the box and on the front of the instruction booklet.</p>
+      <div id="set-results" class="setlist"></div>
+    </div>
+    <div id="set-loaded" hidden>
+      <div class="sethead">
+        <div><div id="set-title" class="tname"></div><div id="set-sub" class="tstatus"></div></div>
+        <button type="button" id="set-change">Another set</button>
+      </div>
+      <label for="set-filter">Tap the piece you are looking for</label>
+      <input type="search" id="set-filter" placeholder="Narrow it down: plate, 1 x 2, red..." autocomplete="off">
+      <div id="set-parts" class="partlist"></div>
+      <p class="hint">Use + and &minus; to tick pieces off by hand. Pieces marked &ldquo;shape not known&rdquo; are matched on colour alone.</p>
+    </div>
+  </div>
+</div>
+
 <div id="sheet-colour" class="sheet" hidden>
   <div class="sheetbody">
     <div class="phead"><h2>Colour to look for</h2><button type="button" data-close>Close</button></div>
-    <p class="hint">The scan only suggests a colour. Pick the colour of the piece you need, or take the colour straight from the video, which copes best with your lighting.</p>
+    <p class="hint">A scan only suggests a colour, and a set's list gives the catalogue colour. Pick the colour of the piece you need, or take the colour straight from the video, which copes best with your lighting.</p>
     <div class="row">
       <button type="button" id="col-pick">Tap a colour in the video</button>
-      <button type="button" id="col-scan">As scanned</button>
+      <button type="button" id="col-scan">As scanned or listed</button>
     </div>
     <div id="palette" class="palette"></div>
   </div>
@@ -167,9 +197,10 @@
     <label class="check"><input type="checkbox" id="set-haptic"> Vibrate too, where the phone allows it</label>
     <h3>Getting the most from it</h3>
     <ul class="tips">
-      <li>It matches colour, outline, size and the number of bumps. A yellow box and a blip mean the bumps were counted and fit; a thin white box and a buzz mean the colour and size fit but the bumps could not be seen.</li>
-      <li>Set the bumps for every piece. It is what rules out the smaller and bigger pieces of the same colour.</li>
-      <li>It narrows the pile to candidates; it does not know part numbers, and it only sees what is on top.</li>
+      <li>Rebuilding a set? Pick each piece from the set's parts list. The app then knows the real piece: its size in studs from every side, its colour and how many bumps show, so there is nothing to set by hand.</li>
+      <li>A yellow box and a blip mean the size fits and the bumps were counted and fit. A thin white box and a buzz mean colour and size fit but the bumps could not be seen. A faint dashed box, with no sound, marks a patch that could be the piece half buried: worth a dig when nothing better is in view.</li>
+      <li>For a piece chosen from a photo, set the bumps. It is what rules out the smaller and bigger pieces of the same colour.</li>
+      <li>It narrows the pile to candidates and only sees what is on top.</li>
       <li>It works best close up, following your hand as you rummage: a piece should be at least a fingertip wide on screen. A view of the whole pile only catches the big, obvious pieces.</li>
       <li>Good, even light matters more than anything else.</li>
       <li>Pile mode keeps a map, so hold the phone fairly steady or prop it up. Sliding it slowly across the pile is fine.</li>
@@ -178,6 +209,7 @@
       <li>Tap a boxed piece to say yes or no. Yes teaches it the real colour and size.</li>
       <li>On an iPhone the ring/silent switch also mutes these sounds.</li>
     </ul>
+    <p class="hint">Nothing from the camera leaves this device. Parts lists come from Rebrickable and piece shapes from the LDraw parts library (Creative Commons Attribution); both are stored with this page. Not affiliated with or endorsed by the LEGO Group.</p>
   </div>
 </div>
 

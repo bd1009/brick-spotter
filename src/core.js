@@ -65,6 +65,16 @@
     return Math.sqrt(dl * dl + da * da + db * db);
   }
   BS.colourDist = colourDist;
+  // The same, for a colour seen by the camera (1) against a colour from the parts catalogue (2).
+  // Catalogue colours are purer than a camera ever shows them, so the hue is compared closely
+  // and the strength of the colour loosely, most of all when the camera shows it weaker.
+  function colourDistListed(L1, a1, b1, L2, a2, b2) {
+    const c1 = Math.hypot(a1, b1), c2 = Math.hypot(a2, b2);
+    if (c2 < 14) return colourDist(L1, a1, b1, L2, a2, b2);
+    const dl = (L1 - L2) * 0.35, dc = (c1 - c2) * (c1 < c2 ? 0.35 : 0.7), da = a1 - a2, db = b1 - b2;
+    return Math.sqrt(dl * dl + dc * dc + Math.max(0, da * da + db * db - (c1 - c2) * (c1 - c2)));
+  }
+  BS.colourDistListed = colourDistListed;
   BS.nearestPalette = function (L, a, b) {
     let best = 0, bd = 1e9;
     for (const p of BS.PALETTE) {
@@ -376,10 +386,10 @@
   // target: {lab:[L,a,b], views:[feat...], size:number|0}
   // The three parts of a match, each 0..1: colour, outline, size. Null when the colour is far off.
   BS.scoreParts = function (r, target, opt) {
-    const dc = colourDist(r.L, r.a, r.b, target.lab[0], target.lab[1], target.lab[2]);
+    const dc = (target.listed ? colourDistListed : colourDist)(r.L, r.a, r.b, target.lab[0], target.lab[1], target.lab[2]);
     const sc = Math.exp(-0.5 * (dc / opt.colourTol) * (dc / opt.colourTol));
     if (sc < 0.05) return null;
-    let ss = 0;
+    let ss = target.views.length ? 0 : 0.5;   // no outline to go on: neither for nor against
     for (const v of target.views) {
       let d = 0;
       for (let i = 0; i < 4; i++) { const e = (r.feat[i] - v[i]) / SHAPE_SIGMA[i]; d += e * e; }
@@ -691,6 +701,103 @@
     return fresh;
   };
   BS.Catalogue = Catalogue;
+
+  // ------------------------------------------------------- real piece shapes
+  // Directions a piece is looked at from when its shape data is made (tools/build-data.js)
+  // and when it is matched here. Each is a unit vector from the piece towards the camera, in
+  // the piece's own axes (y points down, one stud is 20 units). The first is straight down on
+  // the studs. Looking from the opposite side gives the mirror outline, so only half the
+  // sphere is listed; front and back differ only in how many studs show.
+  BS.viewDirs = function () {
+    const out = [[0, -1, 0], [1, 0, 0], [0, 0, 1]], n = 45, ga = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < n; i++) { const c = (i + 0.5) / n, s = Math.sqrt(1 - c * c), a = i * ga; out.push([s * Math.cos(a), -c, s * Math.sin(a)]); }
+    return out;
+  };
+  BS.PITCH = 2.85;   // stud spacing, in found bump radii
+  BS.NVIEW = 48; BS.VIEW_BYTES = 7; BS.SHAPE_BYTES = 1 + 48 * 7 + 5;
+  // The three-quarter view that instruction booklets draw pieces from (also used for the thumbnails).
+  BS.BOOK_DIR = (function () { const v = [0.62, -0.5, -0.6], l = Math.hypot(v[0], v[1], v[2]); return v.map((x) => x / l); })();
+  // Lengths are stored in studs, one byte, about 3% per step.
+  BS.packLen = function (x) { return Math.max(0, Math.min(255, Math.round(24 * Math.log2(Math.max(1e-6, x) / 0.2)))); };
+  BS.unpackLen = function (q) { return 0.2 * Math.pow(2, q / 24); };
+  // One shape's stored record -> its 48 views, each with its size in studs, outline features
+  // and the studs that show from the front and from the back.
+  BS.decodeShape = function (bytes, off) {
+    const views = [];
+    let maxA = 0;
+    for (let v = 0; v < BS.NVIEW; v++) {
+      const o = off + 1 + v * 7, long = BS.unpackLen(bytes[o]), short = Math.min(long, BS.unpackLen(bytes[o + 1]));
+      const feat = [short / long, bytes[o + 2] / 255, bytes[o + 3] / 255, bytes[o + 4] / 255], area = long * short * feat[2];
+      if (area > maxA) maxA = area;
+      views.push({ long, short, feat, nf: bytes[o + 5], nb: bytes[o + 6], area, w: 1 });
+    }
+    // Loose pieces mostly lie showing a big face, so the broad views are a little more likely.
+    for (const v of views) v.w = Math.pow(v.area / maxA, 0.5);
+    const o = off + 1 + BS.NVIEW * 7, bl = BS.unpackLen(bytes[o]), bs = Math.min(bl, BS.unpackLen(bytes[o + 1]));
+    return { studs: bytes[off], views, book: [bs / bl, bytes[o + 2] / 255, bytes[o + 3] / 255, bytes[o + 4] / 255] };
+  };
+  // How well a patch fits a known piece seen from its best-fitting side.
+  //   long, short: the patch's bounding rectangle in pixels; feat: its outline features
+  //   pitch: pixels per stud in this picture, or 0 when that is not known yet
+  //   count: studs counted on the patch, or undefined when nobody looked
+  // Returns size and shape (each 0..1) for the best side, n = studs that side should show,
+  // v = what the stud count says (1 fits, -1 too many, 0 nothing), part = how well the patch
+  // would fit as a piece that is partly hidden (0 when it would not), big = that hidden-piece
+  // reading rests on a good share of a sizeable piece, and loose = the size score to use once
+  // the stud count has confirmed the piece.
+  // A patch in a pile is rarely cut out cleanly: it tends to take a rim of shadow or a sliver of
+  // a neighbour with it, so it measures a little big (GROW) and never exactly.
+  const DIM_SIGMA = 0.24, DIM_LOOSE = 0.42, GROW = 1.08;
+  BS.matchShape = function (long, short, feat, model, pitch, count) {
+    const L = pitch > 0 ? long / pitch : 0, Sh = pitch > 0 ? short / pitch : 0;
+    let best = -1, bv = null, bsz = 0, bsh = 0, part = 0, big = false, loose = pitch > 0 ? 0 : 1;
+    const tot = new Float32Array(BS.NVIEW);
+    for (let k = 0; k < model.views.length; k++) {
+      const v = model.views[k];
+      let d = 0, sz = 1;
+      for (let i = pitch > 0 ? 1 : 0; i < 4; i++) { const e = (feat[i] - v.feat[i]) / SHAPE_SIGMA[i]; d += e * e; }
+      const sh = Math.exp(-0.5 * d / 2);
+      if (pitch > 0) {
+        const dl = Math.log(L / (v.long * GROW)), ds = Math.log(Sh / (v.short * GROW));
+        sz = Math.exp(-0.5 * (dl * dl + ds * ds) / (DIM_SIGMA * DIM_SIGMA));
+        if (v.nf || v.nb) { const lz = Math.exp(-0.5 * (dl * dl + ds * ds) / (DIM_LOOSE * DIM_LOOSE)) * (0.55 + 0.45 * v.w); if (lz > loose) loose = lz; }
+        // Half hidden: no bigger than this side of the piece, one edge the full length, a fair share showing.
+        if (L <= v.long * 1.12 && Sh <= v.short * 1.12) {
+          const share = (L * Sh) / (v.long * v.short), edge = Math.min(Math.abs(dl), Math.abs(ds), Math.abs(Math.log(L / v.short)));
+          if (share >= 0.3 && edge < 0.16) {
+            const p = v.w * Math.min(1, share / 0.7) * Math.exp(-0.5 * (edge / 0.1) * (edge / 0.1));
+            // Over half of a sizeable piece on show is evidence in its own right.
+            if (p > part) { part = p; big = share >= 0.55 && L * Sh >= 3; }
+          }
+        }
+      }
+      // A narrow side of the piece is a less likely thing to be looking at, and tells less.
+      const szw = sz * (0.55 + 0.45 * v.w), t = szw * (0.45 + 0.55 * sh);
+      tot[k] = t;
+      if (t > best) { best = t; bv = v; bsz = szw; bsh = sh; }
+    }
+    let n = Math.max(bv.nf, bv.nb), verdict = 0;
+    if (count !== undefined) {
+      // Any side that fits nearly as well as the best one may be the side on show.
+      let most = 0, hit = false;
+      for (let k = 0; k < model.views.length; k++) {
+        if (tot[k] < best * 0.5) continue;
+        const v = model.views[k];
+        if (v.nf > most) most = v.nf; if (v.nb > most) most = v.nb;
+        if (count > 0 && (count === v.nf || count === v.nb)) hit = true;
+      }
+      verdict = hit ? 1 : count > most ? -1 : 0;
+      if (hit) n = count;
+    }
+    return { size: bsz, shape: bsh, n, v: verdict, part, big, loose };
+  };
+
+  // Which of the 256 parts-list files a set is in.
+  BS.shard = function (setNum) {
+    let h = 2166136261;
+    for (let i = 0; i < setNum.length; i++) { h ^= setNum.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return ((h >>> 0) & 255).toString(16).padStart(2, '0');
+  };
 
   root.BS = BS;
   if (typeof module !== 'undefined') module.exports = BS;

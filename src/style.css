@@ -98,6 +98,25 @@ select { background: var(--raise); border: 1px solid var(--line); border-radius:
 .palette { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin-top: 12px; }
 .palette button { display: flex; align-items: center; gap: 6px; padding: 5px 6px; font-size: 0.8rem; text-align: left; min-height: 38px; }
 .palette button.on { border-color: var(--stud); box-shadow: 0 0 0 1px var(--stud) inset; }
+input[type="search"] { width: 100%; background: var(--raise); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; min-height: 42px; }
+.setlist { display: grid; gap: 6px; margin-top: 8px; }
+.setlist button { text-align: left; display: flex; gap: 10px; align-items: baseline; }
+.setlist .num { font-weight: 650; font-variant-numeric: tabular-nums; flex: none; }
+.setlist .meta { color: var(--dim); font-size: 0.85rem; margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
+.sethead { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 10px; }
+.partlist { display: grid; gap: 6px; margin-top: 10px; }
+.part { display: flex; gap: 6px; align-items: stretch; }
+.part.done { opacity: 0.5; }
+.part .pgo { flex: 1 1 auto; min-width: 0; display: flex; gap: 10px; align-items: center; text-align: left; padding: 5px 10px 5px 5px; }
+.part.on .pgo { border-color: var(--stud); box-shadow: 0 0 0 1px var(--stud) inset; }
+.pthumb { width: 52px; height: 52px; border-radius: 8px; background: #d5dbe6; flex: none; }
+.pinfo { min-width: 0; }
+.pname { font-size: 0.92rem; overflow-wrap: anywhere; }
+.pcol { display: flex; gap: 6px; align-items: center; color: var(--dim); font-size: 0.82rem; }
+.pcol .sw { width: 14px; height: 14px; }
+.pcount { display: flex; align-items: center; gap: 2px; flex: none; }
+.pcount button { min-width: 38px; padding: 6px 0; }
+.pcount span { min-width: 3.6ch; text-align: center; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
 .tips { margin: 8px 0 0; padding-left: 1.2em; color: var(--dim); font-size: 0.9rem; display: grid; gap: 6px; max-width: 65ch; }
 #video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0.01; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
